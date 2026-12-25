@@ -295,21 +295,35 @@ const firebaseConfig = {
 // ══════════════════════════════════════════════
 // LOGIN / LOGOUT
 // ══════════════════════════════════════════════
-const PASSWORDS = {
-  admin: 'admin2024'
-};
-
-
+// Admin 登入：改用 Firebase Email/Password 帳戶 + custom claim admin:true（2026-12-25）
+// （原本前端寫死密碼 PASSWORDS.admin 已移除）
 function login(role) {
   if (role === "admin") {
     window._modalCb = function() {
+      var e = document.getElementById("modalEmail");
       var p = document.getElementById("modalPassword");
-      if (!p || !p.value) { showModal("❌ 錯誤","<p style=color:#c06060>請輸入密碼</p>"); return; }
-      if (p.value !== PASSWORDS.admin) { showModal("❌ 錯誤","<p style=color:#c06060>密碼錯誤</p>"); return; }
-      closeModal(); doLogin(role); document.onkeydown = null;
+      if (!e || !p || !e.value.trim() || !p.value) { showModal("❌ 錯誤", "<p style=color:#c06060>請輸入電郵及密碼</p>"); return; }
+      firebase.auth().signInWithEmailAndPassword(e.value.trim(), p.value)
+        .then(function(cred) { return cred.user.getIdTokenResult(true); })
+        .then(function(t) {
+          if (t && t.claims && t.claims.admin === true) {
+            closeModal(); doLogin("admin"); document.onkeydown = null;
+          } else {
+            return firebase.auth().signOut().then(function() {
+              return firebase.auth().signInAnonymously().catch(function(){});
+            }).then(function() {
+              showModal("❌ 錯誤", "<p style=color:#c06060>呢個帳戶冇 admin 權限</p>");
+            });
+          }
+        })
+        .catch(function(err) {
+          showModal("❌ 錯誤", "<p style=color:#c06060>登入失敗：" + (err && err.code ? err.code : (err && err.message ? err.message : "未知錯誤")) + "</p>");
+        });
     };
-    showModal("🔐 Admin 登入","<input type=password id=modalPassword style=width:100%;padding:0.6rem;border:1px solid #2a4a3a;border-radius:8px;background:#0c0c14;color:#e0e0e0;font-size:0.7rem;text-align:center;box-sizing:border-box;>");
-    setTimeout(function(){ var el = document.getElementById("modalPassword"); if(el) el.focus(); }, 100);
+    showModal("🔐 Admin 登入",
+      "<input type=email id=modalEmail placeholder='Admin 電郵' autocomplete=username style=width:100%;padding:0.6rem;border:1px solid #2a4a3a;border-radius:8px;background:#0c0c14;color:#e0e0e0;font-size:0.6rem;text-align:center;box-sizing:border-box;margin-bottom:0.4rem;>" +
+      "<input type=password id=modalPassword placeholder='密碼' autocomplete=current-password style=width:100%;padding:0.6rem;border:1px solid #2a4a3a;border-radius:8px;background:#0c0c14;color:#e0e0e0;font-size:0.6rem;text-align:center;box-sizing:border-box;>");
+    setTimeout(function(){ var el = document.getElementById("modalEmail"); if(el) el.focus(); }, 100);
     document.onkeydown = function(e) { if(e.key === "Enter") confirmModal(); };
     return;
   }
@@ -338,6 +352,10 @@ function doLogin(role) {
   loadRecords().then(function(){ if(state.records.length>0) switchTab("list"); }).catch(function(){});
 }
 function logout() {
+  // admin 登出 → 回到匿名（義工）session，令 app 繼續可寫
+  try {
+    firebase.auth().signOut().then(function() { firebase.auth().signInAnonymously().catch(function(){}); }).catch(function(){});
+  } catch(e) {}
   state.user = null;
   document.getElementById('screenMain').classList.remove('active');
   document.getElementById('screenLogin').classList.add('active');
