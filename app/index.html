@@ -6,6 +6,7 @@
 <title>鞍山探索館 · 山徑與水道巡查記錄</title>
 <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/11.6.0/firebase-auth-compat.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/piexifjs/1.0.6/piexif.min.js"></script>
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -234,6 +235,12 @@ const firebaseConfig = {
     appId: "1:969542665711:web:476f010a61279b200be21a"
   };
   firebase.initializeApp(firebaseConfig);
+  // Anonymous auth: Firestore rules 要求 write 必須有 auth（2026-12-25）
+  var _authReady = new Promise(function(resolve) {
+    var _authDone = false;
+    firebase.auth().onAuthStateChanged(function(u) { if (u && !_authDone) { _authDone = true; resolve(u); } });
+    firebase.auth().signInAnonymously().catch(function(e) { console.log("🔥 Auth FAIL:", e.code, e.message); _authDone = true; resolve(null); });
+  });
   const db = firebase.firestore();
   db.enablePersistence().catch(err => console.log("🔥 P: " + err.code));
 
@@ -676,6 +683,7 @@ function uploadAndMatchPhotos() {
         var existing = best.photoKeys || [];
         var newIdx = existing.length;
         try {
+          await _authReady;
           await db.collection('records').doc(best.id).update({
             ['photosData.' + newIdx]: b64
           });
@@ -992,7 +1000,7 @@ function submitRecord() {
     const idx = state.records.findIndex(r => r.id === state.editId);
     if (idx >= 0) {
       state.records[idx] = record;
-      db.collection('records').doc(record.id).set(record).then(function() {
+      _authReady.then(function() { return db.collection('records').doc(record.id).set(record); }).then(function() {
         console.log("🔥 SYNC OK:", record.id);
       }).catch(function(e) {
         console.log("🔥 SYNC FAIL:", record.id, e.code, e.message);
@@ -1014,7 +1022,7 @@ function submitRecord() {
         console.log("📸 Photos saved to IndexedDB:", photosCopy.length);
       });
       // Also store base64 in Firestore record for report generation
-      db.collection("records").add(record).then(function(docRef) {
+      _authReady.then(function() { return db.collection("records").add(record); }).then(function(docRef) {
         var pd = {};
         photosCopy.forEach(function(p, i) {
           pd[String(i)] = p.length > 200000 ? p.substring(0, 200000) : p;
@@ -1028,7 +1036,7 @@ function submitRecord() {
     var gpsToSave = state.currentGps;
 
     // Use add() for new records
-    db.collection('records').add(record).then(function(docRef) {
+    _authReady.then(function() { return db.collection('records').add(record); }).then(function(docRef) {
       console.log("🔥 SYNC OK:", docRef.id);
       // Update local record with Firestore-generated ID
       if (state.records[0] && state.records[0].id === record.id) {
@@ -1251,7 +1259,7 @@ function deleteRecord(id) {
   var rec = state.records.find(function(r) { return r.id === id || r._firestoreId === id; });
   var docId = rec ? (rec._firestoreId || id) : id;
   state.records = state.records.filter(r => r.id !== id && r._firestoreId !== id);
-  db.collection('records').doc(docId).delete().catch(function(e) { console.log("🔥", e); });
+  _authReady.then(function() { return db.collection('records').doc(docId).delete(); }).catch(function(e) { console.log("🔥", e); });
   // Also delete photos from IndexedDB
   if (rec && rec.photoKeys) {
     rec.photoKeys.forEach(function(k) {
@@ -1292,9 +1300,12 @@ function renderAdmin() {
 function clearAllRecords() {
   if (!confirm('確定清除所有記錄？此操作不可復原！')) return;
   if (!confirm(`再次確認：清除全部 ${state.records.length} 項記錄？`)) return;
-  const batch = db.batch();
-  state.records.forEach(r => batch.delete(db.collection('records').doc(r.id)));
-  batch.commit().catch(e => console.log("🔥", e));
+  const _delIds = state.records.map(r => r.id);
+  _authReady.then(function() {
+    const batch = db.batch();
+    _delIds.forEach(id => batch.delete(db.collection('records').doc(id)));
+    return batch.commit();
+  }).catch(e => console.log("🔥", e));
   state.records = [];
   renderAdmin();
 }
